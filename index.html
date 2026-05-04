@@ -74,6 +74,207 @@
         return count >= 3;
     }
 
+    function clamp(x, low = 0, high = 1) {
+        return Math.max(low, Math.min(high, x));
+    }
+
+    function dist(a, b) {
+        return Math.hypot(a.x - b.x, a.y - b.y);
+    }
+
+    // 얼굴 랜드마크에서 감정 계산용 특징 추출
+    function extractFaceFeatures(face) {
+        // 주요 랜드마크
+        const leftEyeTop = face[159];
+        const leftEyeBottom = face[145];
+        const rightEyeTop = face[386];
+        const rightEyeBottom = face[374];
+
+        const leftBrow = face[105];
+        const rightBrow = face[334];
+
+        const mouthLeft = face[61];
+        const mouthRight = face[291];
+        const upperLip = face[13];
+        const lowerLip = face[14];
+
+        // 얼굴 크기 보정용
+        const faceLeft = face[234];
+        const faceRight = face[454];
+        const faceWidth = Math.max(dist(faceLeft, faceRight), 0.001);
+
+        // 눈 크기
+        const leftEyeOpen = dist(leftEyeTop, leftEyeBottom) / faceWidth;
+        const rightEyeOpen = dist(rightEyeTop, rightEyeBottom) / faceWidth;
+        const eyeOpenRaw = (leftEyeOpen + rightEyeOpen) / 2;
+
+        // 눈썹-눈 거리
+        const leftBrowDist = leftEyeTop.y - leftBrow.y;
+        const rightBrowDist = rightEyeTop.y - rightBrow.y;
+        const avgBrowDist = (leftBrowDist + rightBrowDist) / 2;
+
+        // 입 벌어짐
+        const mouthOpenRaw = dist(upperLip, lowerLip) / faceWidth;
+
+        // 입꼬리 기준
+        const mouthCenterY = (upperLip.y + lowerLip.y) / 2;
+        const mouthCornerY = (mouthLeft.y + mouthRight.y) / 2;
+
+        // y값은 위로 갈수록 작음
+        // 입꼬리가 입 중앙보다 위에 있으면 미소
+        const smileRaw = (mouthCenterY - mouthCornerY) / faceWidth;
+        const mouthDownRaw = (mouthCornerY - mouthCenterY) / faceWidth;
+
+        const eye_open = clamp((eyeOpenRaw - 0.025) / 0.035);
+        const mouth_open = clamp((mouthOpenRaw - 0.015) / 0.06);
+
+        const brow_raise = clamp((avgBrowDist - 0.045) / 0.035);
+        const brow_furrow = clamp((0.055 - avgBrowDist) / 0.035);
+
+        const smile = clamp((smileRaw + 0.01) / 0.06);
+        const mouth_down = clamp((mouthDownRaw + 0.01) / 0.06);
+
+        // 눈웃음은 미소가 있는데 눈이 너무 크게 뜨이지 않은 경우로 단순 계산
+        const eye_smile = clamp(smile * (1 - eye_open * 0.5));
+
+        // 표정 전체 강도
+        const facial_intensity = clamp(
+            Math.max(smile, eye_open, mouth_open, brow_raise, brow_furrow, mouth_down)
+        );
+
+        return {
+            smile,
+            eye_smile,
+            eye_open,
+            mouth_open,
+            brow_raise,
+            brow_furrow,
+            mouth_down,
+            lip_press: 0,          // 아직 직접 계산 안 함
+            mouth_tension: brow_furrow * 0.5,
+            gaze_away: 0,          // 시선 추적 안 쓰면 0
+            head_nod: 0,           // 지금 단계에서는 0
+            head_shake: 0,         // 지금 단계에서는 0
+            head_down: 0,          // 지금 단계에서는 0
+            body_forward: 0,       // 지금 단계에서는 0
+            body_backward: 0,      // 지금 단계에서는 0
+            weak_smile: clamp(smile * brow_furrow),
+            facial_intensity,
+            facial_asymmetry: 0,
+            low_facial_energy: clamp(1 - facial_intensity)
+        };
+    }
+
+    function calculateEmotion(f) {
+        const positive = clamp(
+            0.45 * f.smile +
+            0.25 * f.eye_smile +
+            0.10 * f.mouth_open +
+            0.20 * f.facial_intensity
+        );
+
+        const surprise = clamp(
+            0.35 * f.eye_open +
+            0.30 * f.brow_raise +
+            0.25 * f.mouth_open +
+            0.10 * f.facial_intensity
+        );
+
+        const negative = clamp(
+            0.50 * f.mouth_down +
+            0.25 * f.brow_furrow +
+            0.25 * f.low_facial_energy
+        );
+
+        const awkward = clamp(
+            0.35 * f.weak_smile +
+            0.25 * f.mouth_open +
+            0.20 * f.brow_furrow +
+            0.20 * f.low_facial_energy
+        );
+
+        const anger = clamp(
+            0.55 * f.brow_furrow +
+            0.25 * f.mouth_tension +
+            0.20 * f.facial_intensity
+        );
+
+        const sad = clamp(
+            0.50 * f.mouth_down +
+            0.30 * f.low_facial_energy +
+            0.20 * f.brow_furrow
+        );
+
+        const neutral = clamp(1 - Math.max(
+            positive, surprise, negative, awkward, anger, sad
+        ));
+
+        const casual = clamp(
+            0.35 * positive +
+            0.20 * surprise +
+            0.25 * f.smile +
+            0.20 * f.facial_intensity -
+            0.20 * anger -
+            0.10 * sad
+        );
+
+        return {
+            positive: Number(positive.toFixed(2)),
+            surprise: Number(surprise.toFixed(2)),
+            negative: Number(negative.toFixed(2)),
+            awkward: Number(awkward.toFixed(2)),
+            anger: Number(anger.toFixed(2)),
+            sad: Number(sad.toFixed(2)),
+            neutral: Number(neutral.toFixed(2)),
+            casual: Number(casual.toFixed(2))
+        };
+    }
+
+    function generateSentence(meaning, emotion) {
+        const p = emotion.positive;
+        const s = emotion.surprise;
+        const n = emotion.negative;
+        const a = emotion.awkward;
+        const g = emotion.anger;
+        const sad = emotion.sad;
+        const c = emotion.casual;
+
+        if (meaning === "맛있다") {
+            if (g > 0.55 || n > 0.55) return "음… 내 스타일은 아닌 듯.";
+            if (a > 0.50) return "음… 나쁘진 않은데?";
+            if (sad > 0.50) return "괜찮긴 한데 좀 아쉽다.";
+            if (p > 0.70 && s > 0.45) return "와 뭐야, 생각보다 진짜 맛있는데?";
+            if (p > 0.70 && c > 0.60) return "와 개꿀맛!";
+            if (p > 0.45) return "오, 이거 맛있네.";
+            return "먹을 만해.";
+        }
+
+        if (meaning === "알고있다") {
+            if (g > 0.55 || n > 0.55) return "아니, 잘은 모르겠는데?";
+            if (a > 0.50) return "음… 아마 알고 있는 것 같아.";
+            if (s > 0.55) return "어? 그거 알아!";
+            if (p > 0.60 && c > 0.55) return "알고있지 ㅋㅋ";
+            if (p > 0.40) return "응, 알고 있어.";
+            return "알고 있어.";
+        }
+
+        if (meaning === "모르겠다") {
+            if (a > 0.45) return "음… 잘 모르겠어.";
+            if (g > 0.50) return "아, 나도 모르겠어.";
+            return "모르겠어.";
+        }
+
+        return meaning;
+    }
+
+    function pickColor(emotion) {
+        if (emotion.anger > 0.55 || emotion.negative > 0.55) return "#fb923c";
+        if (emotion.sad > 0.55 || emotion.awkward > 0.55) return "#60a5fa";
+        if (emotion.surprise > 0.55) return "#c084fc";
+        if (emotion.positive > 0.55) return "#4ade80";
+        return "#ffffff";
+    }
+
     function onResults(res) {
         cElement.width = vElement.videoWidth;
         cElement.height = vElement.videoHeight;
@@ -81,10 +282,19 @@
         ctx.clearRect(0, 0, cElement.width, cElement.height);
 
         const now = Date.now();
-        let emotion = "happy"; 
+        let emotion = {
+            positive: 0,
+            surprise: 0,
+            negative: 0,
+            awkward: 0,
+            anger: 0,
+            sad: 0,
+            neutral: 1,
+            casual: 0
+        };
+        let isOpen = false;
         let isNearChin = false;
         let isWaving = false;
-        let browDistText = "0";
 
         // 1. 얼굴 감정 인식 및 화이트 라인 렌더링
         if (res.faceLandmarks) {
@@ -99,26 +309,12 @@
             
             ctx.shadowBlur = 0; // 초기화
             // --------------------------------
-
-            const leftEyeTop = res.faceLandmarks[159];
-            const rightEyeTop = res.faceLandmarks[386];
-            const leftBrow = res.faceLandmarks[105];
-            const rightBrow = res.faceLandmarks[334];
             
             res.chinPos = res.faceLandmarks[152];
 
-            const leftDist = leftEyeTop.y - leftBrow.y;
-            const rightDist = rightEyeTop.y - rightBrow.y;
-            const avgBrowDist = (leftDist + rightDist) / 2;
-            
-            browDistText = avgBrowDist.toFixed(4);
-
-            // [수정 완료] 눈썹 거리가 0.05 아래면 무조건 슬픔(angry)
-            if (avgBrowDist < 0.05) {
-                emotion = "angry"; 
-            } else {
-                emotion = "happy"; 
-            }
+            // 얼굴 특징 추출 후 감정 가중치 계산
+            const faceFeatures = extractFaceFeatures(res.faceLandmarks);
+            emotion = calculateEmotion(faceFeatures);
         }
 
         // 2. 손동작 인식 및 화이트 라인 렌더링
@@ -132,7 +328,7 @@
             drawLandmarks(ctx, handLandmarks, {color: '#ffffff', lineWidth: 1, radius: 2});
             ctx.shadowBlur = 0; 
 
-            const isOpen = checkOpen(handLandmarks);
+            isOpen = checkOpen(handLandmarks);
             const wrist = handLandmarks[0];
 
             const velocity = Math.abs(wrist.y - lastHandY);
@@ -146,17 +342,29 @@
 
             // 3. 타이머 갱신 (텍스트 출력 색상도 채도를 낮춰서 세련되게 조정)
             if (isOpen && isWaving) {
-                currentActionText = (emotion === "happy") ? "알고있지 😊" : "모르겠어 😢";
-                currentBorderColor = (emotion === "happy") ? "#4ade80" : "#f87171"; // 파스텔톤 그린/레드
+                const meaning = "알고있다";
+                currentActionText = generateSentence(meaning, emotion);
+                currentBorderColor = pickColor(emotion);
                 holdUntil = now + 3000;
+
             } else if (!isOpen && isNearChin) {
-                currentActionText = (emotion === "happy") ? "맛있다 😋" : "맛없다 🤢";
-                currentBorderColor = (emotion === "happy") ? "#facc15" : "#fb923c"; // 파스텔톤 옐로우/오렌지
+                const meaning = "맛있다";
+                currentActionText = generateSentence(meaning, emotion);
+                currentBorderColor = pickColor(emotion);
                 holdUntil = now + 3000;
             }
-            
-            debugDiv.innerHTML = `Emotion: ${emotion.toUpperCase()} (BrowDist: ${browDistText}) <br> Hand: ${isOpen ? 'OPEN' : 'FIST'} | Wave: ${isWaving}`;
         }
+
+        debugDiv.innerHTML = `
+            Emotion: 
+            P ${emotion.positive} / 
+            S ${emotion.surprise} / 
+            N ${emotion.negative} / 
+            Awk ${emotion.awkward} / 
+            Ang ${emotion.anger}
+            <br>
+            Hand: ${isOpen ? 'OPEN' : 'FIST'} | Wave: ${isWaving}
+            `;
 
         // 4. UI 렌더링
         if (now < holdUntil) {
